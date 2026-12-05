@@ -20,7 +20,7 @@ const windowCreationTimes = new Map();
 
 // Initialize default storage on install
 chrome.runtime.onInstalled.addListener(async () => {
-  const data = await chrome.storage.local.get(['companion_windows', 'dock_apps', 'app_bounds', 'dock_collapsed', 'app_favicons']);
+  const data = await chrome.storage.local.get(['companion_windows', 'dock_apps', 'app_bounds', 'dock_collapsed', 'app_favicons', 'excluded_sites']);
   if (!data.dock_apps || !Array.isArray(data.dock_apps)) {
     await chrome.storage.local.set({ dock_apps: [] });
   }
@@ -32,6 +32,9 @@ chrome.runtime.onInstalled.addListener(async () => {
   }
   if (!data.app_favicons) {
     await chrome.storage.local.set({ app_favicons: {} });
+  }
+  if (!Array.isArray(data.excluded_sites)) {
+    await chrome.storage.local.set({ excluded_sites: [] });
   }
   if (typeof data.dock_collapsed !== 'boolean') {
     await chrome.storage.local.set({ dock_collapsed: true });
@@ -456,6 +459,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     handleAppConfigUpdated(message.appId, message.app, sender).then(() => {
       sendResponse({ success: true });
     });
+    return true;
+  }
+
+  if (message.action === 'fetch_favicons_batch') {
+    const appsList = Array.isArray(message.apps) ? message.apps : [];
+    (async () => {
+      for (const app of appsList) {
+        if (app && app.id && app.url && !app.favicon) {
+          await fetchInitialFavicon(app.id, app.url);
+        }
+      }
+    })();
+    sendResponse({ success: true });
     return true;
   }
 });

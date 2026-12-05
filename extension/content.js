@@ -11,30 +11,265 @@
 (function () {
   'use strict';
 
-  // Prevent multiple injections in same frame
-  if (document.getElementById('app-tower-root')) {
+  // Prevent multiple controller registrations in same frame
+  if (window.__appTowerControllerLoaded) {
     return;
   }
+  window.__appTowerControllerLoaded = true;
+
+  let excludedSites = [];
+  let isCompanionWindow = false;
+  let dockController = null;
+  let excludedPillTimer = null;
+
+  function isHttpPage() {
+    return /^https?:$/i.test(window.location.protocol);
+  }
+
+  function normalizeExclusionRule(raw) {
+    if (!raw || typeof raw !== 'string') return '';
+    let s = raw.trim().replace(/#.*$/, '');
+    if (!s) return '';
+
+    if (/^https?:\/\//i.test(s)) {
+      try {
+        const u = new URL(s);
+        const host = u.hostname.toLowerCase().replace(/^www\./, '');
+        const cleanPath = (u.pathname || '/').replace(/\/+$/, '');
+        if (!cleanPath && !u.search) {
+          return host;
+        }
+        return (host + (cleanPath || '/') + (u.search || '')).toLowerCase();
+      } catch (e) {
+        s = s.replace(/^https?:\/\//i, '');
+      }
+    }
+
+    s = s.toLowerCase().replace(/^(\*\.|www\.)+/, '');
+    if (s.includes('/')) {
+      if (!/^[^/]+\/$/.test(s)) {
+        s = s.replace(/\/+$/, '');
+      }
+    }
+    return s;
+  }
+
+  function getCurrentDomainRule() {
+    if (!isHttpPage()) return '';
+    return window.location.hostname.toLowerCase().replace(/^www\./, '');
+  }
+
+  function getCurrentPageRule() {
+    if (!isHttpPage()) return '';
+    const host = window.location.hostname.toLowerCase().replace(/^www\./, '');
+    const cleanPath = (window.location.pathname || '/').replace(/\/+$/, '') || '/';
+    return host + cleanPath;
+  }
+
+  function doesRuleMatchUrl(rawRule, rawUrl) {
+    if (!isHttpPage() || !rawUrl) return false;
+    const rule = normalizeExclusionRule(rawRule);
+    if (!rule) return false;
+
+    try {
+      const parsed = new URL(rawUrl);
+      if (!/^https?:$/i.test(parsed.protocol)) return false;
+      const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+      const cleanPath = (parsed.pathname || '/').replace(/\/+$/, '') || '/';
+      const fullNoQuery = (host + cleanPath).toLowerCase();
+      const fullWithQuery = (host + cleanPath + (parsed.search || '')).toLowerCase();
+
+      if (!rule.includes('/')) {
+        return host === rule || host.endsWith('.' + rule);
+      }
+
+      if (rule.endsWith('*')) {
+        const prefix = rule.slice(0, -1);
+        return fullNoQuery.startsWith(prefix) || fullWithQuery.startsWith(prefix);
+      }
+
+      if (rule.includes('?')) {
+        return fullWithQuery === rule;
+      }
+
+      return fullNoQuery === rule;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function isUrlExcluded(rawUrl, rules) {
+    if (!isHttpPage() || !Array.isArray(rules) || rules.length === 0) return false;
+    return rules.some((rule) => doesRuleMatchUrl(rule, rawUrl));
+  }
+
+  function removeExcludedPill() {
+    if (excludedPillTimer) {
+      clearTimeout(excludedPillTimer);
+      excludedPillTimer = null;
+    }
+    const existingPill = document.getElementById('app-tower-excluded-pill');
+    if (existingPill) existingPill.remove();
+  }
+
+  function showExcludedPill() {
+    removeExcludedPill();
+    const pillHost = document.createElement('div');
+    pillHost.id = 'app-tower-excluded-pill';
+    pillHost.style.position = 'fixed';
+    pillHost.style.bottom = '18px';
+    pillHost.style.right = '18px';
+    pillHost.style.zIndex = '2147483647';
+    pillHost.style.pointerEvents = 'auto';
+    (document.body || document.documentElement).appendChild(pillHost);
+
+    const pillShadow = pillHost.attachShadow({ mode: 'open' });
+    const pillStyle = document.createElement('style');
+    pillStyle.textContent = `
+      .pill {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        background: #161922;
+        color: #f8fafc;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        border-radius: 10px;
+        padding: 8px 12px;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        font-size: 12px;
+        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+      }
+      .pill-label {
+        color: #cbd5e1;
+      }
+      .pill-btn {
+        background: #3b82f6;
+        color: #ffffff;
+        border: none;
+        border-radius: 6px;
+        padding: 5px 10px;
+        font-size: 11.5px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .pill-btn:hover {
+        background: #2563eb;
+      }
+      .pill-close {
+        background: transparent;
+        border: none;
+        color: #94a3b8;
+        cursor: pointer;
+        font-size: 14px;
+        line-height: 1;
+        padding: 2px 4px;
+      }
+      .pill-close:hover {
+        color: #ffffff;
+      }
+    `;
+    const pillWrap = document.createElement('div');
+    pillWrap.className = 'pill';
+    pillWrap.innerHTML = `
+      <span class="pill-label">App Tower is excluded on this page</span>
+      <button type="button" class="pill-btn" id="btn-restore-site">Restore Here</button>
+      <button type="button" class="pill-close" id="btn-close-pill" title="Dismiss">&times;</button>
+    `;
+
+    pillShadow.appendChild(pillStyle);
+    pillShadow.appendChild(pillWrap);
+
+    const restoreBtn = pillShadow.getElementById('btn-restore-site');
+    const closeBtn = pillShadow.getElementById('btn-close-pill');
+
+    if (restoreBtn) {
+      restoreBtn.addEventListener('click', () => {
+        const nextRules = excludedSites.filter((rule) => !doesRuleMatchUrl(rule, window.location.href));
+        excludedSites = nextRules;
+        try {
+          sessionStorage.setItem('app_tower_tab_collapsed', 'false');
+        } catch (e) {}
+        removeExcludedPill();
+        chrome.storage.local.set({ excluded_sites: nextRules }, () => {
+          syncDockPresence();
+        });
+      });
+    }
+
+    if (closeBtn) {
+      closeBtn.addEventListener('click', removeExcludedPill);
+    }
+
+    excludedPillTimer = setTimeout(removeExcludedPill, 6000);
+  }
+
+  function syncDockPresence() {
+    if (isCompanionWindow) return;
+    const blocked = isUrlExcluded(window.location.href, excludedSites);
+    if (blocked) {
+      if (dockController) {
+        dockController.destroy();
+        dockController = null;
+      }
+    } else {
+      removeExcludedPill();
+      if (!dockController) {
+        dockController = initAppTowerDock();
+      }
+    }
+  }
+
+  function bootstrapController() {
+    chrome.storage.local.get(['excluded_sites'], (data) => {
+      if (Array.isArray(data && data.excluded_sites)) {
+        excludedSites = data.excluded_sites;
+      }
+      syncDockPresence();
+    });
+  }
+
+  // Persistent message & storage listeners (work even when page is excluded)
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (message && message.action === 'toggle_dock' && isUrlExcluded(window.location.href, excludedSites)) {
+      showExcludedPill();
+      sendResponse({ visible: false, excluded: true });
+      return true;
+    }
+    if (dockController && dockController.onMessage) {
+      return dockController.onMessage(message, sender, sendResponse);
+    }
+  });
+
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName !== 'local') return;
+    if (changes.excluded_sites) {
+      excludedSites = Array.isArray(changes.excluded_sites.newValue) ? changes.excluded_sites.newValue : [];
+      syncDockPresence();
+    }
+    if (dockController && dockController.onStorageChanges) {
+      dockController.onStorageChanges(changes);
+    }
+  });
 
   // Check if current window is a companion app window created by App Tower
   // App windows created from clicking a sidebar icon should NOT have a sidebar inside them!
   chrome.runtime.sendMessage({ action: 'check_is_companion_window' }, (response) => {
     if (chrome.runtime.lastError) {
-      // In case of error or disconnected context, proceed
-      initAppTowerDock();
+      bootstrapController();
       return;
     }
     if (response && response.isCompanion) {
-      // Companion window detected: skip sidebar insertion!
+      isCompanionWindow = true;
       console.log('[App Tower] Companion app window detected - sidebar rail is excluded.');
       return;
     }
-    initAppTowerDock();
+    bootstrapController();
   });
 
   function initAppTowerDock() {
-    if (document.getElementById('app-tower-root')) {
-      return;
+    const existingRoot = document.getElementById('app-tower-root');
+    if (existingRoot) {
+      existingRoot.remove();
     }
 
     // 1. Independent tab-specific collapse state (stored in sessionStorage per browser tab)
@@ -965,8 +1200,10 @@
         position: fixed !important;
         right: 56px !important;
         bottom: 24px !important;
-        width: 360px !important;
+        width: 375px !important;
         max-width: calc(100vw - 70px) !important;
+        max-height: calc(100vh - 48px) !important;
+        overflow-y: auto !important;
         background: #161922 !important;
         border: 1px solid rgba(255, 255, 255, 0.14) !important;
         border-radius: 14px !important;
@@ -1092,6 +1329,187 @@
         transform: scale(1.15);
         box-shadow: 0 0 8px rgba(96, 165, 250, 0.5);
       }
+
+      .settings-btn-row {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+        margin-top: 2px;
+      }
+
+      .settings-btn-compact {
+        background: rgba(255, 255, 255, 0.07);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        color: #e2e8f0;
+        border-radius: 7px;
+        padding: 5px 9px;
+        font-size: 11px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+      }
+
+      .settings-btn-compact:hover {
+        background: rgba(59, 130, 246, 0.18);
+        border-color: rgba(59, 130, 246, 0.45);
+        color: #ffffff;
+      }
+
+      .settings-btn-compact.accent {
+        background: rgba(59, 130, 246, 0.2);
+        border-color: rgba(59, 130, 246, 0.45);
+        color: #93c5fd;
+        font-weight: 600;
+      }
+
+      .settings-btn-compact.danger {
+        color: #fca5a5;
+        border-color: rgba(239, 68, 68, 0.25);
+        background: rgba(239, 68, 68, 0.08);
+      }
+
+      .settings-btn-compact.danger:hover {
+        background: rgba(239, 68, 68, 0.2);
+        border-color: rgba(239, 68, 68, 0.5);
+        color: #fecaca;
+      }
+
+      .settings-input-row {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+      }
+
+      .settings-text-input {
+        flex: 1;
+        min-width: 0;
+        background: #0f1117;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        border-radius: 7px;
+        padding: 6px 9px;
+        font-size: 11.5px;
+        color: #f8fafc;
+        outline: none;
+        box-sizing: border-box;
+      }
+
+      .settings-text-input:focus {
+        border-color: #3b82f6;
+      }
+
+      .exclusion-list {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        max-height: 105px;
+        overflow-y: auto;
+        margin-top: 2px;
+      }
+
+      .exclusion-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        background: rgba(0, 0, 0, 0.28);
+        border: 1px solid rgba(255, 255, 255, 0.07);
+        border-radius: 6px;
+        padding: 4px 8px;
+        font-size: 11px;
+      }
+
+      .exclusion-tag {
+        font-size: 9.5px;
+        font-weight: 600;
+        text-transform: uppercase;
+        padding: 1px 5px;
+        border-radius: 4px;
+        background: rgba(255, 255, 255, 0.08);
+        color: #94a3b8;
+        flex-shrink: 0;
+      }
+
+      .exclusion-pattern {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        color: #e2e8f0;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+
+      .exclusion-remove-btn {
+        background: transparent;
+        border: none;
+        color: #94a3b8;
+        cursor: pointer;
+        font-size: 14px;
+        line-height: 1;
+        padding: 0 3px;
+        flex-shrink: 0;
+      }
+
+      .exclusion-remove-btn:hover {
+        color: #f87171;
+      }
+
+      .exclusion-empty {
+        font-size: 11px;
+        color: #64748b;
+        font-style: italic;
+        padding: 2px 0;
+      }
+
+      .backup-paste-box {
+        display: none;
+        flex-direction: column;
+        gap: 6px;
+        margin-top: 4px;
+      }
+
+      .backup-paste-box.open {
+        display: flex;
+      }
+
+      .backup-textarea {
+        width: 100%;
+        min-height: 68px;
+        resize: vertical;
+        background: #0f1117;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        border-radius: 7px;
+        padding: 6px 8px;
+        font-size: 10.5px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        color: #f8fafc;
+        outline: none;
+        box-sizing: border-box;
+      }
+
+      .backup-textarea:focus {
+        border-color: #3b82f6;
+      }
+
+      .backup-checkbox-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 11px;
+        color: #cbd5e1;
+        cursor: pointer;
+        user-select: none;
+      }
+
+      .backup-status {
+        font-size: 11px;
+        color: #34d399;
+        min-height: 14px;
+      }
+
+      .backup-status.error {
+        color: #f87171;
+      }
     `;
     shadow.appendChild(styleTag);
 
@@ -1197,9 +1615,10 @@
     if (dragHandle) dragHandle.addEventListener('mousedown', onDockDragStart);
     if (dragEdge) dragEdge.addEventListener('mousedown', onDockDragStart);
 
-    window.addEventListener('resize', () => {
+    const handleWindowResize = () => {
       clampAndApplyDockTop(dockTop);
-    });
+    };
+    window.addEventListener('resize', handleWindowResize);
 
     // Context Menu Element
     const contextMenu = document.createElement('div');
@@ -1232,6 +1651,13 @@
         Remove App
       </button>
       <div class="dock-divider" style="margin: 4px 0; width: 100%;"></div>
+      <button class="context-menu-item danger" id="menu-btn-exclude-site" style="display: none;">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="10"></circle>
+          <line x1="4.93" y1="4.93" x2="19.07" y2="19.07"></line>
+        </svg>
+        <span id="menu-exclude-site-label">Hide on this site</span>
+      </button>
       <button class="context-menu-item" id="menu-btn-open-settings">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="3"></circle>
@@ -1386,6 +1812,51 @@
         </div>
       </div>
 
+      <!-- Excluded Domains & Pages -->
+      <div class="settings-section-block">
+        <div class="settings-row">
+          <span class="settings-label">Excluded Domains &amp; Pages</span>
+          <span class="view-mode-badge" id="settings-exclude-count">0 rules</span>
+        </div>
+        <span class="settings-subtext">Hide the App Tower rail and edge tab on specific sites or pages.</span>
+        <div class="settings-btn-row" id="settings-quick-exclude-row" style="display: none;">
+          <button type="button" class="settings-btn-compact danger" id="settings-btn-exclude-domain">Exclude Domain</button>
+          <button type="button" class="settings-btn-compact danger" id="settings-btn-exclude-page">Exclude This Page</button>
+        </div>
+        <div class="settings-input-row">
+          <input type="text" id="settings-input-exclude" class="settings-text-input" placeholder="e.g. github.com or site.com/docs/*" autocomplete="off" spellcheck="false">
+          <button type="button" id="settings-btn-add-exclude" class="settings-btn-compact accent">Add</button>
+        </div>
+        <div class="exclusion-list" id="settings-exclusion-list"></div>
+      </div>
+
+      <!-- Export & Import Apps Backup -->
+      <div class="settings-section-block">
+        <div class="settings-row">
+          <span class="settings-label">Backup &amp; Transfer Apps</span>
+          <span class="view-mode-badge" id="settings-apps-count">0 apps</span>
+        </div>
+        <span class="settings-subtext">Export your apps list and exclusions to reinstall or move to another computer.</span>
+        <div class="settings-btn-row">
+          <button type="button" class="settings-btn-compact accent" id="settings-btn-export-file">Export (.json)</button>
+          <button type="button" class="settings-btn-compact" id="settings-btn-copy-json">Copy JSON</button>
+          <button type="button" class="settings-btn-compact" id="settings-btn-import-file">Import File</button>
+          <button type="button" class="settings-btn-compact" id="settings-btn-toggle-paste">Paste JSON</button>
+        </div>
+        <input type="file" id="settings-input-import-file" accept=".json,application/json" style="display: none;">
+        <label class="backup-checkbox-row">
+          <input type="checkbox" id="settings-check-replace-apps">
+          <span>Replace existing apps when importing</span>
+        </label>
+        <div class="backup-paste-box" id="settings-paste-box">
+          <textarea id="settings-paste-textarea" class="backup-textarea" placeholder="Paste exported App Tower JSON here..."></textarea>
+          <div class="settings-btn-row">
+            <button type="button" class="settings-btn-compact accent" id="settings-btn-import-paste">Import Pasted JSON</button>
+          </div>
+        </div>
+        <div class="backup-status" id="settings-backup-status"></div>
+      </div>
+
       <div class="modal-actions">
         <button type="button" class="btn-primary" id="settings-btn-done" style="width: 100%;">Done</button>
       </div>
@@ -1401,6 +1872,261 @@
     const settingsSwatches = settingsCard.querySelectorAll('.settings-swatch');
     const settingsCustomColor = settingsCard.querySelector('#settings-input-custom-color');
     const menuBtnOpenSettings = contextMenu.querySelector('#menu-btn-open-settings');
+    const menuBtnExcludeSite = contextMenu.querySelector('#menu-btn-exclude-site');
+    const menuExcludeSiteLabel = contextMenu.querySelector('#menu-exclude-site-label');
+
+    // Exclusion & Backup Elements
+    const settingsQuickExcludeRow = settingsCard.querySelector('#settings-quick-exclude-row');
+    const settingsBtnExcludeDomain = settingsCard.querySelector('#settings-btn-exclude-domain');
+    const settingsBtnExcludePage = settingsCard.querySelector('#settings-btn-exclude-page');
+    const settingsInputExclude = settingsCard.querySelector('#settings-input-exclude');
+    const settingsBtnAddExclude = settingsCard.querySelector('#settings-btn-add-exclude');
+    const settingsExclusionList = settingsCard.querySelector('#settings-exclusion-list');
+    const settingsExcludeCount = settingsCard.querySelector('#settings-exclude-count');
+
+    const settingsAppsCount = settingsCard.querySelector('#settings-apps-count');
+    const settingsBtnExportFile = settingsCard.querySelector('#settings-btn-export-file');
+    const settingsBtnCopyJson = settingsCard.querySelector('#settings-btn-copy-json');
+    const settingsBtnImportFile = settingsCard.querySelector('#settings-btn-import-file');
+    const settingsInputImportFile = settingsCard.querySelector('#settings-input-import-file');
+    const settingsBtnTogglePaste = settingsCard.querySelector('#settings-btn-toggle-paste');
+    const settingsPasteBox = settingsCard.querySelector('#settings-paste-box');
+    const settingsPasteTextarea = settingsCard.querySelector('#settings-paste-textarea');
+    const settingsBtnImportPaste = settingsCard.querySelector('#settings-btn-import-paste');
+    const settingsCheckReplaceApps = settingsCard.querySelector('#settings-check-replace-apps');
+    const settingsBackupStatus = settingsCard.querySelector('#settings-backup-status');
+
+    function setBackupStatus(text, isError) {
+      if (!settingsBackupStatus) return;
+      settingsBackupStatus.textContent = text || '';
+      settingsBackupStatus.className = isError ? 'backup-status error' : 'backup-status';
+    }
+
+    function updateAppsCountBadge() {
+      if (settingsAppsCount) {
+        settingsAppsCount.textContent = `${currentApps.length} ${currentApps.length === 1 ? 'app' : 'apps'}`;
+      }
+    }
+
+    function renderExclusionsList() {
+      if (!settingsExclusionList) return;
+      if (settingsExcludeCount) {
+        settingsExcludeCount.textContent = `${excludedSites.length} ${excludedSites.length === 1 ? 'rule' : 'rules'}`;
+      }
+      if (settingsQuickExcludeRow) {
+        if (isHttpPage()) {
+          settingsQuickExcludeRow.style.display = 'flex';
+          const domainRule = getCurrentDomainRule();
+          if (settingsBtnExcludeDomain) {
+            settingsBtnExcludeDomain.textContent = `Hide on ${domainRule}`;
+          }
+        } else {
+          settingsQuickExcludeRow.style.display = 'none';
+        }
+      }
+
+      settingsExclusionList.innerHTML = '';
+      if (!excludedSites.length) {
+        const empty = document.createElement('div');
+        empty.className = 'exclusion-empty';
+        empty.textContent = 'No excluded pages or domains.';
+        settingsExclusionList.appendChild(empty);
+        return;
+      }
+
+      excludedSites.forEach((rule) => {
+        const item = document.createElement('div');
+        item.className = 'exclusion-item';
+
+        const tag = document.createElement('span');
+        tag.className = 'exclusion-tag';
+        tag.textContent = rule.includes('/') ? 'Page' : 'Domain';
+
+        const pattern = document.createElement('span');
+        pattern.className = 'exclusion-pattern';
+        pattern.textContent = rule;
+        pattern.title = rule;
+
+        const removeBtn = document.createElement('button');
+        removeBtn.type = 'button';
+        removeBtn.className = 'exclusion-remove-btn';
+        removeBtn.innerHTML = '&times;';
+        removeBtn.title = `Remove ${rule}`;
+        removeBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const next = excludedSites.filter((r) => r !== rule);
+          excludedSites = next;
+          chrome.storage.local.set({ excluded_sites: next }, () => {
+            renderExclusionsList();
+            showToast(`Removed ${rule}`);
+          });
+        });
+
+        item.appendChild(tag);
+        item.appendChild(pattern);
+        item.appendChild(removeBtn);
+        settingsExclusionList.appendChild(item);
+      });
+    }
+
+    function addExclusionRule(rawRule, isExplicitPage) {
+      const normalized = isExplicitPage ? rawRule : normalizeExclusionRule(rawRule);
+      if (!normalized) return;
+      if (excludedSites.includes(normalized)) {
+        showToast('Already excluded');
+        return;
+      }
+      const next = [...excludedSites, normalized];
+      excludedSites = next;
+      chrome.storage.local.set({ excluded_sites: next }, () => {
+        renderExclusionsList();
+        syncDockPresence();
+      });
+    }
+
+    function buildBackupPayload() {
+      return {
+        appTowerBackup: true,
+        version: '1.23',
+        exportedAt: new Date().toISOString(),
+        apps: currentApps.map((app) => ({
+          id: app.id,
+          name: app.name,
+          url: app.url,
+          isMobile: !!app.isMobile,
+          favicon: app.favicon || cachedFavicons[app.id] || ''
+        })),
+        excludedSites: [...excludedSites],
+        settings: {
+          dock_width: currentDockWidth,
+          dock_color: currentDockColor,
+          dock_top: dockTop
+        }
+      };
+    }
+
+    function downloadJsonFile(jsonStr) {
+      const dateStr = new Date().toISOString().slice(0, 10);
+      const filename = `app-tower-apps-${dateStr}.json`;
+      try {
+        const blob = new Blob([jsonStr], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        (document.body || document.documentElement).appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        setBackupStatus(`Exported ${currentApps.length} apps to ${filename}`, false);
+        showToast('Backup exported');
+      } catch (e) {
+        setBackupStatus('Failed to download backup file', true);
+      }
+    }
+
+    function importAppsFromJson(rawJson, replaceExisting) {
+      let parsed;
+      try {
+        parsed = JSON.parse(rawJson);
+      } catch (e) {
+        setBackupStatus('Invalid JSON format', true);
+        return;
+      }
+
+      const incomingList = Array.isArray(parsed)
+        ? parsed
+        : (parsed && Array.isArray(parsed.apps) ? parsed.apps : null);
+
+      if (!incomingList) {
+        setBackupStatus('No apps array found in backup JSON', true);
+        return;
+      }
+
+      const sanitized = [];
+      for (let i = 0; i < incomingList.length; i++) {
+        const item = incomingList[i];
+        if (!item || typeof item.url !== 'string' || !item.url.trim()) continue;
+        let cleanUrl = item.url.trim();
+        if (!/^https?:\/\//i.test(cleanUrl)) {
+          cleanUrl = 'https://' + cleanUrl;
+        }
+        let cleanName = typeof item.name === 'string' ? item.name.trim() : '';
+        if (!cleanName) {
+          try {
+            const u = new URL(cleanUrl);
+            const part = u.hostname.replace(/^www\./, '').split('.')[0] || 'App';
+            cleanName = part.charAt(0).toUpperCase() + part.slice(1);
+          } catch (e) {
+            cleanName = 'Web App';
+          }
+        }
+        const cleanId = (typeof item.id === 'string' && item.id.trim())
+          ? item.id.trim()
+          : `app_${Date.now()}_${i}`;
+        sanitized.push({
+          id: cleanId,
+          name: cleanName,
+          url: cleanUrl,
+          isMobile: !!item.isMobile,
+          favicon: typeof item.favicon === 'string' ? item.favicon : ''
+        });
+      }
+
+      let nextApps = replaceExisting ? [] : [...currentApps];
+      let addedCount = 0;
+      const needFavicon = [];
+
+      sanitized.forEach((app, idx) => {
+        const normKey = `${app.url.replace(/\/+$/, '').toLowerCase()}|${app.isMobile ? 'm' : 'd'}`;
+        const exists = nextApps.some(
+          (existing) => `${(existing.url || '').replace(/\/+$/, '').toLowerCase()}|${existing.isMobile ? 'm' : 'd'}` === normKey
+        );
+        if (!exists) {
+          let finalId = app.id;
+          while (nextApps.some((e) => e.id === finalId)) {
+            finalId = `app_${Date.now()}_${idx}_${Math.floor(Math.random() * 1000)}`;
+          }
+          const finalApp = { ...app, id: finalId };
+          nextApps.push(finalApp);
+          addedCount++;
+          if (!finalApp.favicon) {
+            needFavicon.push(finalApp);
+          } else {
+            cachedFavicons[finalId] = finalApp.favicon;
+          }
+        }
+      });
+
+      const storagePayload = { dock_apps: nextApps };
+      if (parsed && !Array.isArray(parsed) && Array.isArray(parsed.excludedSites)) {
+        const mergedExclusions = Array.from(
+          new Set([
+            ...(replaceExisting ? [] : excludedSites),
+            ...parsed.excludedSites.map((r) => normalizeExclusionRule(r)).filter(Boolean)
+          ])
+        );
+        excludedSites = mergedExclusions;
+        storagePayload.excluded_sites = mergedExclusions;
+      }
+
+      currentApps = nextApps;
+      chrome.storage.local.set(storagePayload, () => {
+        renderAppButtons();
+        updateAppsCountBadge();
+        renderExclusionsList();
+        if (needFavicon.length > 0) {
+          chrome.runtime.sendMessage({ action: 'fetch_favicons_batch', apps: needFavicon });
+        }
+        setBackupStatus(
+          replaceExisting
+            ? `Restored ${nextApps.length} apps`
+            : `Imported ${addedCount} new ${addedCount === 1 ? 'app' : 'apps'} (${sanitized.length - addedCount} skipped)`,
+          false
+        );
+        showToast(replaceExisting ? `Restored ${nextApps.length} apps` : `Imported ${addedCount} apps`);
+      });
+    }
 
     function openSettingsModal() {
       closeContextMenu();
@@ -1416,6 +2142,9 @@
         }
       });
       if (settingsCustomColor) settingsCustomColor.value = currentDockColor;
+      updateAppsCountBadge();
+      renderExclusionsList();
+      setBackupStatus('', false);
 
       modalBackdrop.classList.add('open');
       settingsCard.classList.add('open');
@@ -1435,6 +2164,119 @@
       menuBtnOpenSettings.addEventListener('click', (e) => {
         e.stopPropagation();
         openSettingsModal();
+      });
+    }
+
+    if (menuBtnExcludeSite) {
+      menuBtnExcludeSite.addEventListener('click', (e) => {
+        e.stopPropagation();
+        closeContextMenu();
+        const domain = getCurrentDomainRule();
+        if (domain) {
+          addExclusionRule(domain, false);
+        }
+      });
+    }
+
+    if (settingsBtnExcludeDomain) {
+      settingsBtnExcludeDomain.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const domain = getCurrentDomainRule();
+        if (domain) addExclusionRule(domain, false);
+      });
+    }
+
+    if (settingsBtnExcludePage) {
+      settingsBtnExcludePage.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const pageRule = getCurrentPageRule();
+        if (pageRule) addExclusionRule(pageRule, true);
+      });
+    }
+
+    if (settingsBtnAddExclude && settingsInputExclude) {
+      const submitExclude = () => {
+        const val = settingsInputExclude.value.trim();
+        if (!val) return;
+        addExclusionRule(val, false);
+        settingsInputExclude.value = '';
+      };
+      settingsBtnAddExclude.addEventListener('click', (e) => {
+        e.stopPropagation();
+        submitExclude();
+      });
+      settingsInputExclude.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          submitExclude();
+        }
+      });
+    }
+
+    if (settingsBtnExportFile) {
+      settingsBtnExportFile.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const jsonStr = JSON.stringify(buildBackupPayload(), null, 2);
+        downloadJsonFile(jsonStr);
+      });
+    }
+
+    if (settingsBtnCopyJson) {
+      settingsBtnCopyJson.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const jsonStr = JSON.stringify(buildBackupPayload(), null, 2);
+        try {
+          await navigator.clipboard.writeText(jsonStr);
+          setBackupStatus(`Copied backup JSON (${currentApps.length} apps) to clipboard`, false);
+          showToast('Copied JSON');
+        } catch (err) {
+          if (settingsPasteBox && settingsPasteTextarea) {
+            settingsPasteBox.classList.add('open');
+            settingsPasteTextarea.value = jsonStr;
+            settingsPasteTextarea.select();
+            setBackupStatus('Select and copy JSON above', false);
+          }
+        }
+      });
+    }
+
+    if (settingsBtnImportFile && settingsInputImportFile) {
+      settingsBtnImportFile.addEventListener('click', (e) => {
+        e.stopPropagation();
+        settingsInputImportFile.value = '';
+        settingsInputImportFile.click();
+      });
+      settingsInputImportFile.addEventListener('change', (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          const text = typeof reader.result === 'string' ? reader.result : '';
+          importAppsFromJson(text, !!(settingsCheckReplaceApps && settingsCheckReplaceApps.checked));
+        };
+        reader.readAsText(file);
+      });
+    }
+
+    if (settingsBtnTogglePaste && settingsPasteBox) {
+      settingsBtnTogglePaste.addEventListener('click', (e) => {
+        e.stopPropagation();
+        settingsPasteBox.classList.toggle('open');
+        if (settingsPasteBox.classList.contains('open') && settingsPasteTextarea) {
+          settingsPasteTextarea.focus();
+        }
+      });
+    }
+
+    if (settingsBtnImportPaste && settingsPasteTextarea) {
+      settingsBtnImportPaste.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const text = settingsPasteTextarea.value.trim();
+        if (!text) {
+          setBackupStatus('Paste backup JSON before importing', true);
+          return;
+        }
+        importAppsFromJson(text, !!(settingsCheckReplaceApps && settingsCheckReplaceApps.checked));
       });
     }
 
@@ -1699,8 +2541,19 @@
       menuAppModeBadge.style.color = app.isMobile ? '#a7f3d0' : '#93c5fd';
       menuAppModeBadge.style.background = app.isMobile ? 'rgba(16, 185, 129, 0.2)' : 'rgba(59, 130, 246, 0.2)';
 
+      if (menuBtnExcludeSite) {
+        if (isHttpPage()) {
+          menuBtnExcludeSite.style.display = 'flex';
+          if (menuExcludeSiteLabel) {
+            menuExcludeSiteLabel.textContent = `Hide on ${getCurrentDomainRule()}`;
+          }
+        } else {
+          menuBtnExcludeSite.style.display = 'none';
+        }
+      }
+
       const targetY = mouseEvent.clientY || 100;
-      const menuHeight = 160;
+      const menuHeight = 195;
       const safeTop = Math.max(12, Math.min(window.innerHeight - menuHeight - 12, targetY - 20));
       contextMenu.style.top = `${safeTop}px`;
       contextMenu.classList.add('open');
@@ -2044,8 +2897,8 @@
       }
     }
 
-    // 12. Chrome Message Listeners
-    chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    // 12. Message & Lifecycle Handlers (dispatched from outer controller)
+    function onMessage(message, sender, sendResponse) {
       if (message.action === 'toggle_dock') {
         const nextCollapsed = typeof message.collapsed === 'boolean' ? message.collapsed : isDockVisible;
         setDockCollapsed(nextCollapsed);
@@ -2069,12 +2922,13 @@
         }
         return true;
       }
-    });
+    }
 
     // Global dismiss context menu on click outside
-    window.addEventListener('click', () => {
+    const handleGlobalClick = () => {
       closeContextMenu();
-    });
+    };
+    window.addEventListener('click', handleGlobalClick);
 
     // 13. Initialize on Load
     chrome.storage.local.get(['dock_apps', 'app_favicons', 'dock_width', 'dock_color', 'new_tab_override_enabled', 'dock_top'], (data) => {
@@ -2100,6 +2954,8 @@
         currentApps = data.dock_apps;
       }
       renderAppButtons();
+      updateAppsCountBadge();
+      renderExclusionsList();
 
       if (isDockVisible) {
         dock.classList.remove('collapsed');
@@ -2116,31 +2972,52 @@
       });
     });
 
-    // Listen for cross-tab storage changes (e.g., app reordering, apps added/edited, width/color changes)
-    // Collapse state is excluded so each tab maintains its own independent collapse state
-    chrome.storage.onChanged.addListener((changes, areaName) => {
-      if (areaName === 'local') {
-        if (changes.dock_apps && Array.isArray(changes.dock_apps.newValue)) {
-          currentApps = changes.dock_apps.newValue;
-          renderAppButtons();
-        }
-        if (changes.app_favicons && changes.app_favicons.newValue) {
-          cachedFavicons = changes.app_favicons.newValue;
-          renderAppButtons();
-        }
-        if (changes.dock_width && typeof changes.dock_width.newValue === 'number') {
-          currentDockWidth = changes.dock_width.newValue;
-          updateDockStyles();
-        }
-        if (changes.dock_color && typeof changes.dock_color.newValue === 'string') {
-          currentDockColor = changes.dock_color.newValue;
-          updateDockStyles();
-        }
-        if (changes.new_tab_override_enabled && typeof changes.new_tab_override_enabled.newValue === 'boolean') {
-          newTabOverrideEnabled = changes.new_tab_override_enabled.newValue;
-        }
+    function onStorageChanges(changes) {
+      if (changes.dock_apps && Array.isArray(changes.dock_apps.newValue)) {
+        currentApps = changes.dock_apps.newValue;
+        renderAppButtons();
+        updateAppsCountBadge();
       }
-    });
+      if (changes.app_favicons && changes.app_favicons.newValue) {
+        cachedFavicons = changes.app_favicons.newValue;
+        renderAppButtons();
+      }
+      if (changes.dock_width && typeof changes.dock_width.newValue === 'number') {
+        currentDockWidth = changes.dock_width.newValue;
+        updateDockStyles();
+      }
+      if (changes.dock_color && typeof changes.dock_color.newValue === 'string') {
+        currentDockColor = changes.dock_color.newValue;
+        updateDockStyles();
+      }
+      if (changes.new_tab_override_enabled && typeof changes.new_tab_override_enabled.newValue === 'boolean') {
+        newTabOverrideEnabled = changes.new_tab_override_enabled.newValue;
+      }
+      if (changes.excluded_sites) {
+        renderExclusionsList();
+      }
+    }
+
+    function destroy() {
+      if (toastTimer) clearTimeout(toastTimer);
+      window.removeEventListener('resize', handleWindowResize);
+      window.removeEventListener('click', handleGlobalClick);
+      window.removeEventListener('mousemove', onTabDragMove);
+      window.removeEventListener('mouseup', onTabDragEnd);
+      window.removeEventListener('mousemove', onDockDragMove);
+      window.removeEventListener('mouseup', onDockDragEnd);
+      window.removeEventListener('mousemove', handleModalMouseMove);
+      window.removeEventListener('mouseup', handleModalMouseUp);
+      if (host && host.parentNode) {
+        host.remove();
+      }
+    }
+
+    return {
+      destroy,
+      onStorageChanges,
+      onMessage
+    };
   }
 
 })();

@@ -67,6 +67,14 @@ A Chrome extension replicating the Microsoft Edge "App Tower" docked sidebar wit
    - Coordinates are anchored relative to the center of the viewport `(centerX, centerY)`, ensuring widgets remain perfectly positioned and balanced regardless of window size, aspect ratio, or monitor resolution (ultra-wide, standard, laptop, or split-screen).
    - Can be toggled on/off in the New Tab Settings modal with one click.
 
+14. **Excluded Domains & Pages**:
+   - Exclude specific domains (e.g. `github.com`), exact pages (`site.com/path`), or wildcard subpaths (`site.com/docs/*`) from the Sidebar & Tab Settings modal, New Tab Settings, or by right-clicking any app icon (`Hide on <domain>`).
+   - Excluded pages leave the host DOM completely untouched (neither the rail nor the edge pull-tab is mounted). Clicking the extension toolbar icon on an excluded page displays a temporary floating pill with a one-click **Restore Here** button.
+
+15. **Export & Import Apps Backup**:
+   - Export your sidebar apps list, view modes, cached favicons, and site exclusion rules as a portable `.json` file or copy the JSON directly to your clipboard from either **Sidebar & Tab Settings** or **New Tab Settings**.
+   - Import from a saved `.json` file or paste JSON directly on another computer (defaults to safe non-duplicate merge, with an optional **Replace existing apps** toggle).
+
 ## Note on Restricted Chrome Pages
 
 Google Chrome has a built-in security policy that **strictly prevents all extensions from injecting content scripts into certain internal and Google pages**:

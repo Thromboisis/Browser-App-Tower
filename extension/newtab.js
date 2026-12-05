@@ -62,6 +62,26 @@
   const inputSidebarWidth = document.getElementById('input-sidebar-width');
   const labelSidebarWidth = document.getElementById('label-sidebar-width');
   const colorSwatches = document.querySelectorAll('.color-swatch');
+  const inputCustomColor = document.getElementById('input-custom-color');
+
+  // Exclusions & Backup Controls
+  const inputExcludeRule = document.getElementById('input-exclude-rule');
+  const btnAddExcludeRule = document.getElementById('btn-add-exclude-rule');
+  const newtabExclusionList = document.getElementById('newtab-exclusion-list');
+  const labelExcludeCount = document.getElementById('label-exclude-count');
+
+  const labelAppsCount = document.getElementById('label-apps-count');
+  const btnExportAppsFile = document.getElementById('btn-export-apps-file');
+  const btnCopyAppsJson = document.getElementById('btn-copy-apps-json');
+  const btnImportAppsFile = document.getElementById('btn-import-apps-file');
+  const inputImportAppsFile = document.getElementById('input-import-apps-file');
+  const btnTogglePasteJson = document.getElementById('btn-toggle-paste-json');
+  const newtabPasteContainer = document.getElementById('newtab-paste-container');
+  const textareaPasteJson = document.getElementById('textarea-paste-json');
+  const btnImportPastedJson = document.getElementById('btn-import-pasted-json');
+  const checkReplaceApps = document.getElementById('check-replace-apps');
+  const newtabBackupStatus = document.getElementById('newtab-backup-status');
+  const newtabBackupStatusText = document.getElementById('newtab-backup-status-text');
 
   // Centered Grid System Constants & Helpers
   const GRID_SIZE = 20;
@@ -167,8 +187,40 @@
     clock_pos: initialClockPos,
     weather_pos: initialWeatherPos,
     dock_width: 44,
-    dock_color: '#12141a'
+    dock_color: '#12141a',
+    dock_top: 100
   };
+
+  let dockApps = [];
+  let excludedSites = [];
+
+  function normalizeExclusionRule(raw) {
+    if (!raw || typeof raw !== 'string') return '';
+    let s = raw.trim().replace(/#.*$/, '');
+    if (!s) return '';
+
+    if (/^https?:\/\//i.test(s)) {
+      try {
+        const u = new URL(s);
+        const host = u.hostname.toLowerCase().replace(/^www\./, '');
+        const cleanPath = (u.pathname || '/').replace(/\/+$/, '');
+        if (!cleanPath && !u.search) {
+          return host;
+        }
+        return (host + (cleanPath || '/') + (u.search || '')).toLowerCase();
+      } catch (e) {
+        s = s.replace(/^https?:\/\//i, '');
+      }
+    }
+
+    s = s.toLowerCase().replace(/^(\*\.|www\.)+/, '');
+    if (s.includes('/')) {
+      if (!/^[^/]+\/$/.test(s)) {
+        s = s.replace(/\/+$/, '');
+      }
+    }
+    return s;
+  }
 
   const SEARCH_PROVIDERS = {
     google: { name: 'Google', url: 'https://www.google.com/search?q=' },
@@ -201,7 +253,10 @@
       'clock_pos',
       'weather_pos',
       'dock_width',
-      'dock_color'
+      'dock_color',
+      'dock_top',
+      'dock_apps',
+      'excluded_sites'
     ], (data) => {
       if (data.search_provider) settings.search_provider = data.search_provider;
       if (data.custom_search_url) settings.custom_search_url = data.custom_search_url;
@@ -255,6 +310,9 @@
       }
       if (typeof data.dock_width === 'number') settings.dock_width = data.dock_width;
       if (data.dock_color) settings.dock_color = data.dock_color;
+      if (typeof data.dock_top === 'number') settings.dock_top = data.dock_top;
+      if (Array.isArray(data.dock_apps)) dockApps = data.dock_apps;
+      if (Array.isArray(data.excluded_sites)) excludedSites = data.excluded_sites;
 
       applySettingsToUI();
       fetchLiveWeather();
@@ -339,6 +397,55 @@
     if (inputCustomColor) {
       inputCustomColor.value = settings.dock_color;
     }
+
+    renderExclusionsAndBackupMeta();
+  }
+
+  function renderExclusionsAndBackupMeta() {
+    if (labelAppsCount) {
+      labelAppsCount.textContent = `${dockApps.length} ${dockApps.length === 1 ? 'app' : 'apps'}`;
+    }
+    if (labelExcludeCount) {
+      labelExcludeCount.textContent = `${excludedSites.length} ${excludedSites.length === 1 ? 'rule' : 'rules'}`;
+    }
+    if (!newtabExclusionList) return;
+    newtabExclusionList.innerHTML = '';
+    if (!excludedSites.length) {
+      const empty = document.createElement('div');
+      empty.className = 'newtab-exclusion-empty';
+      empty.textContent = 'No excluded pages or domains yet.';
+      newtabExclusionList.appendChild(empty);
+      return;
+    }
+    excludedSites.forEach((rule) => {
+      const row = document.createElement('div');
+      row.className = 'newtab-exclusion-item';
+
+      const tag = document.createElement('span');
+      tag.className = 'newtab-exclusion-tag';
+      tag.textContent = rule.includes('/') ? 'Page' : 'Domain';
+
+      const pattern = document.createElement('span');
+      pattern.className = 'newtab-exclusion-pattern';
+      pattern.textContent = rule;
+      pattern.title = rule;
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'newtab-exclusion-remove';
+      btn.innerHTML = '&times;';
+      btn.title = `Remove ${rule}`;
+      btn.addEventListener('click', () => {
+        excludedSites = excludedSites.filter((r) => r !== rule);
+        chrome.storage.local.set({ excluded_sites: excludedSites });
+        renderExclusionsAndBackupMeta();
+      });
+
+      row.appendChild(tag);
+      row.appendChild(pattern);
+      row.appendChild(btn);
+      newtabExclusionList.appendChild(row);
+    });
   }
 
   // 3. Wallpaper Helper
@@ -1207,12 +1314,248 @@
     });
   }
 
+  // Exclusions & Backup Handlers
+  function setNewtabBackupStatus(text, type) {
+    if (!newtabBackupStatus || !newtabBackupStatusText) return;
+    if (!text) {
+      newtabBackupStatus.style.display = 'none';
+      return;
+    }
+    newtabBackupStatus.style.display = 'flex';
+    newtabBackupStatus.className = type === 'error' ? 'zip-status-msg is-error' : 'zip-status-msg is-custom';
+    newtabBackupStatusText.textContent = text;
+  }
+
+  function addNewtabExclusionRule() {
+    if (!inputExcludeRule) return;
+    const normalized = normalizeExclusionRule(inputExcludeRule.value);
+    if (!normalized) return;
+    if (!excludedSites.includes(normalized)) {
+      excludedSites = [...excludedSites, normalized];
+      chrome.storage.local.set({ excluded_sites: excludedSites });
+      renderExclusionsAndBackupMeta();
+    }
+    inputExcludeRule.value = '';
+  }
+
+  if (btnAddExcludeRule) {
+    btnAddExcludeRule.addEventListener('click', addNewtabExclusionRule);
+  }
+  if (inputExcludeRule) {
+    inputExcludeRule.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        addNewtabExclusionRule();
+      }
+    });
+  }
+
+  function buildNewtabBackupPayload() {
+    return {
+      appTowerBackup: true,
+      version: '1.23',
+      exportedAt: new Date().toISOString(),
+      apps: dockApps.map((app) => ({
+        id: app.id,
+        name: app.name,
+        url: app.url,
+        isMobile: !!app.isMobile,
+        favicon: app.favicon || ''
+      })),
+      excludedSites: [...excludedSites],
+      settings: {
+        dock_width: settings.dock_width,
+        dock_color: settings.dock_color,
+        dock_top: settings.dock_top
+      }
+    };
+  }
+
+  function importAppsInNewtab(rawJson, replaceExisting) {
+    let parsed;
+    try {
+      parsed = JSON.parse(rawJson);
+    } catch (e) {
+      setNewtabBackupStatus('Invalid JSON format', 'error');
+      return;
+    }
+
+    const incoming = Array.isArray(parsed)
+      ? parsed
+      : (parsed && Array.isArray(parsed.apps) ? parsed.apps : null);
+
+    if (!incoming) {
+      setNewtabBackupStatus('No apps array found in backup JSON', 'error');
+      return;
+    }
+
+    const sanitized = [];
+    for (let i = 0; i < incoming.length; i++) {
+      const item = incoming[i];
+      if (!item || typeof item.url !== 'string' || !item.url.trim()) continue;
+      let cleanUrl = item.url.trim();
+      if (!/^https?:\/\//i.test(cleanUrl)) {
+        cleanUrl = 'https://' + cleanUrl;
+      }
+      let cleanName = typeof item.name === 'string' ? item.name.trim() : '';
+      if (!cleanName) {
+        try {
+          const u = new URL(cleanUrl);
+          const part = u.hostname.replace(/^www\./, '').split('.')[0] || 'App';
+          cleanName = part.charAt(0).toUpperCase() + part.slice(1);
+        } catch (e) {
+          cleanName = 'Web App';
+        }
+      }
+      const cleanId = (typeof item.id === 'string' && item.id.trim())
+        ? item.id.trim()
+        : `app_${Date.now()}_${i}`;
+      sanitized.push({
+        id: cleanId,
+        name: cleanName,
+        url: cleanUrl,
+        isMobile: !!item.isMobile,
+        favicon: typeof item.favicon === 'string' ? item.favicon : ''
+      });
+    }
+
+    let nextApps = replaceExisting ? [] : [...dockApps];
+    let addedCount = 0;
+    const needFavicon = [];
+
+    sanitized.forEach((app, idx) => {
+      const normKey = `${app.url.replace(/\/+$/, '').toLowerCase()}|${app.isMobile ? 'm' : 'd'}`;
+      const exists = nextApps.some(
+        (existing) => `${(existing.url || '').replace(/\/+$/, '').toLowerCase()}|${existing.isMobile ? 'm' : 'd'}` === normKey
+      );
+      if (!exists) {
+        let finalId = app.id;
+        while (nextApps.some((e) => e.id === finalId)) {
+          finalId = `app_${Date.now()}_${idx}_${Math.floor(Math.random() * 1000)}`;
+        }
+        const finalApp = { ...app, id: finalId };
+        nextApps.push(finalApp);
+        addedCount++;
+        if (!finalApp.favicon) {
+          needFavicon.push(finalApp);
+        }
+      }
+    });
+
+    const savePayload = { dock_apps: nextApps };
+    if (parsed && !Array.isArray(parsed) && Array.isArray(parsed.excludedSites)) {
+      const mergedRules = Array.from(
+        new Set([
+          ...(replaceExisting ? [] : excludedSites),
+          ...parsed.excludedSites.map((r) => normalizeExclusionRule(r)).filter(Boolean)
+        ])
+      );
+      excludedSites = mergedRules;
+      savePayload.excluded_sites = mergedRules;
+    }
+
+    dockApps = nextApps;
+    chrome.storage.local.set(savePayload, () => {
+      renderExclusionsAndBackupMeta();
+      if (needFavicon.length > 0) {
+        chrome.runtime.sendMessage({ action: 'fetch_favicons_batch', apps: needFavicon });
+      }
+      setNewtabBackupStatus(
+        replaceExisting
+          ? `Restored ${nextApps.length} apps successfully`
+          : `Imported ${addedCount} new ${addedCount === 1 ? 'app' : 'apps'} (${sanitized.length - addedCount} skipped)`,
+        'ok'
+      );
+    });
+  }
+
+  if (btnExportAppsFile) {
+    btnExportAppsFile.addEventListener('click', () => {
+      const jsonStr = JSON.stringify(buildNewtabBackupPayload(), null, 2);
+      const dateStr = new Date().toISOString().slice(0, 10);
+      const filename = `app-tower-apps-${dateStr}.json`;
+      const blob = new Blob([jsonStr], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setNewtabBackupStatus(`Exported ${dockApps.length} apps to ${filename}`, 'ok');
+    });
+  }
+
+  if (btnCopyAppsJson) {
+    btnCopyAppsJson.addEventListener('click', async () => {
+      const jsonStr = JSON.stringify(buildNewtabBackupPayload(), null, 2);
+      try {
+        await navigator.clipboard.writeText(jsonStr);
+        setNewtabBackupStatus(`Copied backup JSON (${dockApps.length} apps) to clipboard`, 'ok');
+      } catch (e) {
+        if (newtabPasteContainer && textareaPasteJson) {
+          newtabPasteContainer.style.display = 'flex';
+          textareaPasteJson.value = jsonStr;
+          textareaPasteJson.select();
+          setNewtabBackupStatus('Select and copy the JSON above', 'ok');
+        }
+      }
+    });
+  }
+
+  if (btnImportAppsFile && inputImportAppsFile) {
+    btnImportAppsFile.addEventListener('click', () => {
+      inputImportAppsFile.value = '';
+      inputImportAppsFile.click();
+    });
+    inputImportAppsFile.addEventListener('change', (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const text = typeof reader.result === 'string' ? reader.result : '';
+        importAppsInNewtab(text, !!(checkReplaceApps && checkReplaceApps.checked));
+      };
+      reader.readAsText(file);
+    });
+  }
+
+  if (btnTogglePasteJson && newtabPasteContainer) {
+    btnTogglePasteJson.addEventListener('click', () => {
+      const isHidden = newtabPasteContainer.style.display === 'none';
+      newtabPasteContainer.style.display = isHidden ? 'flex' : 'none';
+      if (isHidden && textareaPasteJson) {
+        textareaPasteJson.focus();
+      }
+    });
+  }
+
+  if (btnImportPastedJson && textareaPasteJson) {
+    btnImportPastedJson.addEventListener('click', () => {
+      const text = textareaPasteJson.value.trim();
+      if (!text) {
+        setNewtabBackupStatus('Paste backup JSON before importing', 'error');
+        return;
+      }
+      importAppsInNewtab(text, !!(checkReplaceApps && checkReplaceApps.checked));
+    });
+  }
+
   // Listen for storage changes across tabs
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === 'local') {
       let shouldReapply = false;
       let shouldRefetchWeather = false;
       for (const [key, change] of Object.entries(changes)) {
+        if (key === 'dock_apps') {
+          dockApps = Array.isArray(change.newValue) ? change.newValue : [];
+          shouldReapply = true;
+        }
+        if (key === 'excluded_sites') {
+          excludedSites = Array.isArray(change.newValue) ? change.newValue : [];
+          shouldReapply = true;
+        }
         if (key in settings) {
           settings[key] = change.newValue;
           shouldReapply = true;

@@ -335,6 +335,57 @@
           </div>
         </div>
       </div>
+
+      <!-- 7. Excluded Domains & Pages -->
+      <div class="setting-section" id="section-excluded-sites">
+        <div class="slider-header-row">
+          <span class="setting-title">Excluded Domains &amp; Pages</span>
+          <span id="label-exclude-count" class="setting-value-badge">0 rules</span>
+        </div>
+        <p class="setting-desc">Hide the App Tower rail and pull-tab on specific domains (e.g. <code>github.com</code>), pages (<code>site.com/path</code>), or wildcard paths (<code>site.com/docs/*</code>).</p>
+        <div class="zip-input-row">
+          <input
+            type="text"
+            id="input-exclude-rule"
+            class="setting-text-input zip-input"
+            placeholder="e.g. github.com or site.com/docs/*"
+            autocomplete="off"
+            spellcheck="false"
+          >
+          <button type="button" id="btn-add-exclude-rule" class="btn-zip-apply">Add Rule</button>
+        </div>
+        <div id="newtab-exclusion-list" class="newtab-exclusion-list"></div>
+      </div>
+
+      <!-- 8. Export & Import Apps Backup -->
+      <div class="setting-section" id="section-backup-apps">
+        <div class="slider-header-row">
+          <span class="setting-title">Backup &amp; Transfer Apps</span>
+          <span id="label-apps-count" class="setting-value-badge">0 apps</span>
+        </div>
+        <p class="setting-desc">Export your sidebar apps and exclusions to a JSON file or clipboard to easily reinstall or set up on another computer.</p>
+        <div class="backup-actions-row">
+          <button type="button" id="btn-export-apps-file" class="btn-zip-apply">Export (.json)</button>
+          <button type="button" id="btn-copy-apps-json" class="btn-zip-clear">Copy JSON</button>
+          <button type="button" id="btn-import-apps-file" class="btn-zip-clear">Import File</button>
+          <button type="button" id="btn-toggle-paste-json" class="btn-zip-clear">Paste JSON</button>
+        </div>
+        <input type="file" id="input-import-apps-file" accept=".json,application/json" style="display: none;">
+        <label class="newtab-checkbox-row">
+          <input type="checkbox" id="check-replace-apps">
+          <span>Replace existing apps on import (default merges without duplicates)</span>
+        </label>
+        <div id="newtab-paste-container" class="newtab-paste-container" style="display: none;">
+          <textarea id="textarea-paste-json" class="setting-text-input newtab-backup-textarea" placeholder="Paste exported App Tower JSON here..."></textarea>
+          <div>
+            <button type="button" id="btn-import-pasted-json" class="btn-zip-apply">Import Pasted JSON</button>
+          </div>
+        </div>
+        <div id="newtab-backup-status" class="zip-status-msg" style="display: none;">
+          <span class="zip-status-dot"></span>
+          <span id="newtab-backup-status-text"></span>
+        </div>
+      </div>
     </div>
 
     <div class="modal-footer">

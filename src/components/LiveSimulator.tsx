@@ -44,7 +44,11 @@ import {
   Wind,
   Droplets,
   MapPin,
-  GripVertical
+  GripVertical,
+  Ban,
+  Download,
+  Upload,
+  Copy
 } from 'lucide-react';
 
 interface MockNote {
@@ -160,6 +164,106 @@ export const LiveSimulator: React.FC = () => {
       return 60;
     }
   });
+
+  // Excluded Sites & Backup State
+  const [excludedSites, setExcludedSites] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem('app_tower_excluded_sites');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch (e) {}
+    return [];
+  });
+  const [excludeInputVal, setExcludeInputVal] = useState('');
+  const [replaceAppsOnImport, setReplaceAppsOnImport] = useState(false);
+  const [showPasteBackupBox, setShowPasteBackupBox] = useState(false);
+  const [pasteBackupText, setPasteBackupText] = useState('');
+  const [backupStatusMsg, setBackupStatusMsg] = useState<{ text: string; isError?: boolean } | null>(null);
+  const importFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('app_tower_excluded_sites', JSON.stringify(excludedSites));
+    } catch (e) {}
+  }, [excludedSites]);
+
+  const SIM_SITE_URLS: Record<'doc' | 'portal' | 'dashboard' | 'outlook' | 'scheduler' | 'newtab', string> = {
+    doc: 'https://docs.google.com/document/d/1BxiMVs0XRA5nFMdKvBdBZj_A',
+    portal: 'https://portal.internal.company.net/engineering/specs',
+    dashboard: 'https://analytics.workspace.google.com/live/metrics',
+    outlook: 'https://outlook.live.com/mail/0/',
+    scheduler: 'https://app.pavillio.com/scheduler/calendar',
+    newtab: 'chrome://newtab'
+  };
+
+  const normalizeExclusionRule = (raw: string): string => {
+    if (!raw || typeof raw !== 'string') return '';
+    let s = raw.trim().replace(/#.*$/, '');
+    if (!s) return '';
+    if (/^https?:\/\//i.test(s)) {
+      try {
+        const u = new URL(s);
+        const host = u.hostname.toLowerCase().replace(/^www\./, '');
+        const cleanPath = (u.pathname || '/').replace(/\/+$/, '');
+        if (!cleanPath && !u.search) return host;
+        return (host + (cleanPath || '/') + (u.search || '')).toLowerCase();
+      } catch (e) {
+        s = s.replace(/^https?:\/\//i, '');
+      }
+    }
+    s = s.toLowerCase().replace(/^(\*\.|www\.)+/, '');
+    if (s.includes('/') && !/^[^/]+\/$/.test(s)) {
+      s = s.replace(/\/+$/, '');
+    }
+    return s;
+  };
+
+  const doesRuleMatchUrl = (rawRule: string, rawUrl: string): boolean => {
+    const rule = normalizeExclusionRule(rawRule);
+    if (!rule || !rawUrl) return false;
+    try {
+      const parsed = new URL(rawUrl);
+      if (!/^https?:$/i.test(parsed.protocol)) return false;
+      const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+      const cleanPath = (parsed.pathname || '/').replace(/\/+$/, '') || '/';
+      const fullNoQuery = (host + cleanPath).toLowerCase();
+      const fullWithQuery = (host + cleanPath + (parsed.search || '')).toLowerCase();
+      if (!rule.includes('/')) {
+        return host === rule || host.endsWith('.' + rule);
+      }
+      if (rule.endsWith('*')) {
+        const prefix = rule.slice(0, -1);
+        return fullNoQuery.startsWith(prefix) || fullWithQuery.startsWith(prefix);
+      }
+      if (rule.includes('?')) {
+        return fullWithQuery === rule;
+      }
+      return fullNoQuery === rule;
+    } catch {
+      return false;
+    }
+  };
+
+  const activeSiteUrl = SIM_SITE_URLS[activeWebsite];
+  const isActiveHttpSite = /^https?:\/\//i.test(activeSiteUrl);
+  const activeSiteDomain = isActiveHttpSite
+    ? (() => { try { return new URL(activeSiteUrl).hostname.toLowerCase().replace(/^www\./, ''); } catch { return ''; } })()
+    : '';
+  const activeSitePageRule = isActiveHttpSite
+    ? (() => {
+        try {
+          const u = new URL(activeSiteUrl);
+          const h = u.hostname.toLowerCase().replace(/^www\./, '');
+          const p = (u.pathname || '/').replace(/\/+$/, '') || '/';
+          return h + p;
+        } catch {
+          return '';
+        }
+      })()
+    : '';
+  const isActiveSiteExcluded = isActiveHttpSite && excludedSites.some((r) => doesRuleMatchUrl(r, activeSiteUrl));
   const [dockHeight, setDockHeight] = useState<number>(220);
   const [isDraggingDock, setIsDraggingDock] = useState(false);
   const dockDragStartRef = useRef<{ startY: number; initialTop: number }>({ startY: 0, initialTop: 60 });
@@ -1090,6 +1194,10 @@ export const LiveSimulator: React.FC = () => {
   };
 
   const toggleDockFromToolbar = () => {
+    if (isActiveSiteExcluded) {
+      showNotification(`App Tower is excluded on ${activeSiteDomain} — click Restore in pill`);
+      return;
+    }
     setTabCollapsedStates(prev => {
       const next = !prev[activeWebsite];
       showNotification(
@@ -1102,6 +1210,164 @@ export const LiveSimulator: React.FC = () => {
         [activeWebsite]: next
       };
     });
+  };
+
+  const handleAddExclusionRule = (rawRule: string, isExplicitPage = false) => {
+    const normalized = isExplicitPage ? rawRule : normalizeExclusionRule(rawRule);
+    if (!normalized) return;
+    if (excludedSites.includes(normalized)) {
+      showNotification(`Already excluded: ${normalized}`);
+      return;
+    }
+    setExcludedSites(prev => [...prev, normalized]);
+    setContextMenu(null);
+    showNotification(`Excluded ${normalized}`);
+  };
+
+  const handleRemoveExclusionRule = (rule: string) => {
+    setExcludedSites(prev => prev.filter(r => r !== rule));
+    showNotification(`Removed exclusion: ${rule}`);
+  };
+
+  const handleRestoreActiveSite = () => {
+    setExcludedSites(prev => prev.filter(r => !doesRuleMatchUrl(r, activeSiteUrl)));
+    setTabCollapsedStates(prev => ({ ...prev, [activeWebsite]: false }));
+    showNotification(`Restored App Tower on ${activeSiteDomain}`);
+  };
+
+  const buildBackupJsonString = () => {
+    return JSON.stringify(
+      {
+        appTowerBackup: true,
+        version: '1.23',
+        exportedAt: new Date().toISOString(),
+        apps: apps.map(a => ({
+          id: a.id,
+          name: a.name,
+          url: a.url,
+          isMobile: !!a.isMobile,
+          iconType: a.iconType
+        })),
+        excludedSites: [...excludedSites],
+        settings: {
+          dock_width: dockWidth,
+          dock_color: dockColor,
+          dock_top: dockTop
+        }
+      },
+      null,
+      2
+    );
+  };
+
+  const handleExportBackupFile = () => {
+    const jsonStr = buildBackupJsonString();
+    const dateStr = new Date().toISOString().slice(0, 10);
+    const filename = `app-tower-apps-${dateStr}.json`;
+    const blob = new Blob([jsonStr], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setBackupStatusMsg({ text: `Exported ${apps.length} apps to ${filename}` });
+    showNotification(`Exported ${apps.length} apps`);
+  };
+
+  const handleCopyBackupJson = async () => {
+    const jsonStr = buildBackupJsonString();
+    try {
+      await navigator.clipboard.writeText(jsonStr);
+      setBackupStatusMsg({ text: `Copied JSON backup (${apps.length} apps) to clipboard` });
+      showNotification('Copied backup JSON');
+    } catch {
+      setShowPasteBackupBox(true);
+      setPasteBackupText(jsonStr);
+      setBackupStatusMsg({ text: 'JSON placed in text box below for copying' });
+    }
+  };
+
+  const handleImportBackupJson = (rawJson: string) => {
+    let parsed: any;
+    try {
+      parsed = JSON.parse(rawJson);
+    } catch {
+      setBackupStatusMsg({ text: 'Invalid JSON format', isError: true });
+      return;
+    }
+
+    const incoming = Array.isArray(parsed)
+      ? parsed
+      : (parsed && Array.isArray(parsed.apps) ? parsed.apps : null);
+
+    if (!incoming) {
+      setBackupStatusMsg({ text: 'No apps array found in JSON', isError: true });
+      return;
+    }
+
+    const sanitized: ConfigApp[] = [];
+    incoming.forEach((item: any, idx: number) => {
+      if (!item || typeof item.url !== 'string' || !item.url.trim()) return;
+      let cleanUrl = item.url.trim();
+      if (!/^https?:\/\//i.test(cleanUrl)) cleanUrl = 'https://' + cleanUrl;
+      let cleanName = typeof item.name === 'string' ? item.name.trim() : '';
+      if (!cleanName) {
+        try {
+          const u = new URL(cleanUrl);
+          const part = u.hostname.replace(/^www\./, '').split('.')[0] || 'App';
+          cleanName = part.charAt(0).toUpperCase() + part.slice(1);
+        } catch {
+          cleanName = 'Web App';
+        }
+      }
+      const cleanId = typeof item.id === 'string' && item.id.trim() ? item.id.trim() : `app_${Date.now()}_${idx}`;
+      const iconType: ConfigApp['iconType'] =
+        item.iconType === 'keep' || item.iconType === 'messages' ? item.iconType : 'custom';
+      sanitized.push({
+        id: cleanId,
+        name: cleanName,
+        url: cleanUrl,
+        isMobile: !!item.isMobile,
+        iconType
+      });
+    });
+
+    const baseList = replaceAppsOnImport ? [] : [...apps];
+    let addedCount = 0;
+    sanitized.forEach((app, idx) => {
+      const key = `${app.url.replace(/\/+$/, '').toLowerCase()}|${app.isMobile ? 'm' : 'd'}`;
+      const exists = baseList.some(
+        e => `${e.url.replace(/\/+$/, '').toLowerCase()}|${e.isMobile ? 'm' : 'd'}` === key
+      );
+      if (!exists) {
+        let finalId = app.id;
+        while (baseList.some(e => e.id === finalId)) {
+          finalId = `app_${Date.now()}_${idx}_${Math.floor(Math.random() * 1000)}`;
+        }
+        baseList.push({ ...app, id: finalId });
+        addedCount++;
+      }
+    });
+
+    setApps(baseList);
+    if (parsed && !Array.isArray(parsed) && Array.isArray(parsed.excludedSites)) {
+      const mergedRules = Array.from(
+        new Set([
+          ...(replaceAppsOnImport ? [] : excludedSites),
+          ...parsed.excludedSites.map((r: string) => normalizeExclusionRule(r)).filter(Boolean)
+        ])
+      );
+      setExcludedSites(mergedRules);
+    }
+
+    const msg = replaceAppsOnImport
+      ? `Restored ${baseList.length} apps`
+      : `Imported ${addedCount} new ${addedCount === 1 ? 'app' : 'apps'} (${sanitized.length - addedCount} skipped)`;
+    setBackupStatusMsg({ text: msg });
+    showNotification(msg);
   };
 
   // Drag and drop state for reordering app icons in sidebar dock
@@ -1346,27 +1612,40 @@ export const LiveSimulator: React.FC = () => {
           <main className="w-full h-full overflow-y-auto text-slate-200 relative bg-slate-950">
             {/* Universal Floating Rail Status Pill */}
             <div className="absolute top-3.5 right-4 z-20 pointer-events-auto">
-              <div className="flex items-center gap-2 px-3 py-1 rounded-full bg-slate-900/90 border border-slate-700/70 text-slate-300 text-[11px] shadow-lg backdrop-blur-md">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-                <span className="font-medium text-white">Universal Floating Rail</span>
-                <span className="text-slate-500">•</span>
-                <span className="text-slate-400">Host DOM 100% Untouched</span>
-                {isDockCollapsed ? (
+              {isActiveSiteExcluded ? (
+                <div className="flex items-center gap-2 px-3 py-1 rounded-full bg-rose-950/90 border border-rose-500/40 text-rose-200 text-[11px] shadow-lg backdrop-blur-md">
+                  <Ban className="w-3 h-3 text-rose-400" />
+                  <span className="font-medium">Excluded on {activeSiteDomain}</span>
                   <button
-                    onClick={toggleDockFromToolbar}
-                    className="ml-1 text-blue-400 hover:text-blue-300 font-semibold cursor-pointer underline underline-offset-2"
+                    onClick={handleRestoreActiveSite}
+                    className="ml-1 px-2 py-0.5 rounded-full bg-rose-500/20 hover:bg-rose-500/35 text-rose-100 font-semibold cursor-pointer transition"
                   >
-                    Expand Rail
+                    Restore Here
                   </button>
-                ) : (
-                  <button
-                    onClick={toggleDockFromToolbar}
-                    className="ml-1 text-slate-400 hover:text-slate-200 cursor-pointer"
-                  >
-                    Collapse
-                  </button>
-                )}
-              </div>
+                </div>
+              ) : (
+                <div className="flex items-center gap-2 px-3 py-1 rounded-full bg-slate-900/90 border border-slate-700/70 text-slate-300 text-[11px] shadow-lg backdrop-blur-md">
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+                  <span className="font-medium text-white">Universal Floating Rail</span>
+                  <span className="text-slate-500">•</span>
+                  <span className="text-slate-400">Host DOM 100% Untouched</span>
+                  {isDockCollapsed ? (
+                    <button
+                      onClick={toggleDockFromToolbar}
+                      className="ml-1 text-blue-400 hover:text-blue-300 font-semibold cursor-pointer underline underline-offset-2"
+                    >
+                      Expand Rail
+                    </button>
+                  ) : (
+                    <button
+                      onClick={toggleDockFromToolbar}
+                      className="ml-1 text-slate-400 hover:text-slate-200 cursor-pointer"
+                    >
+                      Collapse
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
 
             {activeWebsite === 'newtab' ? (
@@ -1937,7 +2216,7 @@ export const LiveSimulator: React.FC = () => {
           </main>
 
           {/* SLEEK FLOATING EDGE PULL-TAB (Centered vertically on sidebar, draggable vertically to slide, zero drop shadow) */}
-          {isDockCollapsed && (
+          {!isActiveSiteExcluded && isDockCollapsed && (
             <div
               onMouseDown={(e) => {
                 if (e.button !== 0) return;
@@ -1983,6 +2262,7 @@ export const LiveSimulator: React.FC = () => {
           )}
 
           {/* UNIVERSAL FLOATING RAIL (Floating island: grows/shrinks with apps, draggable edge & top handle, transparent where no icons, zero drop shadow) */}
+          {!isActiveSiteExcluded && (
           <aside
             ref={dockRef}
             style={{
@@ -2169,6 +2449,7 @@ export const LiveSimulator: React.FC = () => {
               </div>
             </div>
           </aside>
+          )}
 
           {/* RIGHT-CLICK CONTEXT MENU */}
           {contextMenu && (
@@ -2225,6 +2506,17 @@ export const LiveSimulator: React.FC = () => {
 
               <div className="h-[1px] bg-slate-800 my-0.5"></div>
 
+              {/* HIDE ON CURRENT DOMAIN */}
+              {isActiveHttpSite && activeSiteDomain && (
+                <button
+                  onClick={() => handleAddExclusionRule(activeSiteDomain, false)}
+                  className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg hover:bg-rose-600/20 hover:text-rose-300 text-rose-400 transition text-left group"
+                >
+                  <Ban className="w-3.5 h-3.5" />
+                  <span className="truncate">Hide on {activeSiteDomain}</span>
+                </button>
+              )}
+
               {/* EXTENSION SETTINGS */}
               <button
                 onClick={() => {
@@ -2247,7 +2539,7 @@ export const LiveSimulator: React.FC = () => {
             >
               <div 
                 onClick={(e) => e.stopPropagation()}
-                className="w-full max-w-sm bg-slate-900 border border-slate-700/80 rounded-2xl shadow-2xl p-5 space-y-4 text-xs text-slate-200"
+                className="w-full max-w-md max-h-[92%] overflow-y-auto bg-slate-900 border border-slate-700/80 rounded-2xl shadow-2xl p-5 space-y-4 text-xs text-slate-200"
               >
                 <div className="flex items-center justify-between border-b border-slate-800 pb-3">
                   <div className="flex items-center gap-2 font-bold text-sm text-white">
@@ -2317,6 +2609,182 @@ export const LiveSimulator: React.FC = () => {
                       <span className="text-[10px] text-slate-400">+</span>
                     </div>
                   </div>
+                </div>
+
+                {/* Excluded Domains & Pages */}
+                <div className="space-y-2 p-3 rounded-xl bg-slate-950/60 border border-slate-800/80">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-slate-200 text-xs">Excluded Domains & Pages</span>
+                    <span className="text-[10px] font-semibold text-blue-400 bg-blue-500/10 px-2 py-0.5 rounded-md">
+                      {excludedSites.length} {excludedSites.length === 1 ? 'rule' : 'rules'}
+                    </span>
+                  </div>
+                  <p className="text-[10.5px] text-slate-400">
+                    Hide the floating rail and edge tab on specific sites or pages.
+                  </p>
+                  {isActiveHttpSite && (
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleAddExclusionRule(activeSiteDomain, false)}
+                        className="px-2.5 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-300 text-[11px] font-medium transition cursor-pointer"
+                      >
+                        Hide on {activeSiteDomain}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleAddExclusionRule(activeSitePageRule, true)}
+                        className="px-2.5 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-300 text-[11px] font-medium transition cursor-pointer"
+                      >
+                        Exclude This Page
+                      </button>
+                    </div>
+                  )}
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={excludeInputVal}
+                      onChange={(e) => setExcludeInputVal(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleAddExclusionRule(excludeInputVal, false);
+                          setExcludeInputVal('');
+                        }
+                      }}
+                      placeholder="e.g. github.com or site.com/docs/*"
+                      className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-[11px] text-slate-100 placeholder-slate-500 outline-none focus:border-blue-500 font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleAddExclusionRule(excludeInputVal, false);
+                        setExcludeInputVal('');
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold text-[11px] transition cursor-pointer"
+                    >
+                      Add
+                    </button>
+                  </div>
+                  <div className="space-y-1 max-h-24 overflow-y-auto">
+                    {excludedSites.length === 0 ? (
+                      <div className="text-[10.5px] text-slate-500 italic">No excluded pages or domains.</div>
+                    ) : (
+                      excludedSites.map((rule) => (
+                        <div key={rule} className="flex items-center justify-between gap-2 px-2 py-1 rounded-md bg-black/30 border border-white/5 text-[11px]">
+                          <span className="text-[9px] uppercase font-semibold px-1.5 py-0.5 rounded bg-white/10 text-slate-400 shrink-0">
+                            {rule.includes('/') ? 'Page' : 'Domain'}
+                          </span>
+                          <span className="flex-1 truncate font-mono text-slate-200">{rule}</span>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveExclusionRule(rule)}
+                            className="text-slate-400 hover:text-rose-400 cursor-pointer px-1"
+                            title={`Remove ${rule}`}
+                          >
+                            &times;
+                          </button>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+
+                {/* Export & Import Apps Backup */}
+                <div className="space-y-2 p-3 rounded-xl bg-slate-950/60 border border-slate-800/80">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-slate-200 text-xs">Backup & Transfer Apps</span>
+                    <span className="text-[10px] font-semibold text-blue-400 bg-blue-500/10 px-2 py-0.5 rounded-md">
+                      {apps.length} {apps.length === 1 ? 'app' : 'apps'}
+                    </span>
+                  </div>
+                  <p className="text-[10.5px] text-slate-400">
+                    Export your apps list and exclusions to reinstall or set up on another computer.
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleExportBackupFile}
+                      className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 text-blue-300 text-[11px] font-semibold transition cursor-pointer"
+                    >
+                      <Download className="w-3 h-3" />
+                      <span>Export (.json)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleCopyBackupJson}
+                      className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-medium transition cursor-pointer"
+                    >
+                      <Copy className="w-3 h-3" />
+                      <span>Copy JSON</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (importFileInputRef.current) {
+                          importFileInputRef.current.value = '';
+                          importFileInputRef.current.click();
+                        }
+                      }}
+                      className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-medium transition cursor-pointer"
+                    >
+                      <Upload className="w-3 h-3" />
+                      <span>Import File</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowPasteBackupBox(prev => !prev)}
+                      className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-medium transition cursor-pointer"
+                    >
+                      Paste JSON
+                    </button>
+                  </div>
+                  <input
+                    ref={importFileInputRef}
+                    type="file"
+                    accept=".json,application/json"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      const reader = new FileReader();
+                      reader.onload = () => {
+                        const text = typeof reader.result === 'string' ? reader.result : '';
+                        handleImportBackupJson(text);
+                      };
+                      reader.readAsText(file);
+                    }}
+                  />
+                  <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={replaceAppsOnImport}
+                      onChange={(e) => setReplaceAppsOnImport(e.target.checked)}
+                    />
+                    <span>Replace existing apps on import</span>
+                  </label>
+                  {showPasteBackupBox && (
+                    <div className="space-y-1.5 pt-1">
+                      <textarea
+                        value={pasteBackupText}
+                        onChange={(e) => setPasteBackupText(e.target.value)}
+                        placeholder="Paste exported App Tower JSON here..."
+                        className="w-full min-h-[70px] bg-slate-900 border border-slate-700 rounded-lg p-2 text-[10.5px] font-mono text-slate-100 outline-none focus:border-blue-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleImportBackupJson(pasteBackupText)}
+                        className="px-3 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold text-[11px] transition cursor-pointer"
+                      >
+                        Import Pasted JSON
+                      </button>
+                    </div>
+                  )}
+                  {backupStatusMsg && (
+                    <div className={`text-[11px] font-medium ${backupStatusMsg.isError ? 'text-rose-400' : 'text-emerald-400'}`}>
+                      {backupStatusMsg.text}
+                    </div>
+                  )}
                 </div>
 
                 <button
