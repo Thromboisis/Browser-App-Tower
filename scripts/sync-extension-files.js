@@ -47,11 +47,24 @@ const meta = {
   }
 };
 
+const pkgPath = path.join(rootDir, 'package.json');
+const pkgJson = fs.existsSync(pkgPath) ? JSON.parse(fs.readFileSync(pkgPath, 'utf8')) : {};
+const pkgExtVersion = typeof pkgJson.version === 'string'
+  ? (pkgJson.version.match(/^\d+(?:\.\d+){0,3}/)?.[0] || '')
+  : '';
+
 const entries = [];
 for (const [filename, info] of Object.entries(meta)) {
   const filePath = path.join(extDir, filename);
   if (fs.existsSync(filePath)) {
-    const content = fs.readFileSync(filePath, 'utf8');
+    let content = fs.readFileSync(filePath, 'utf8');
+    if (filename === 'manifest.json' && pkgExtVersion && pkgExtVersion !== '0.0.0') {
+      try {
+        const manifestObj = JSON.parse(content);
+        manifestObj.version = pkgExtVersion;
+        content = JSON.stringify(manifestObj, null, 2) + '\n';
+      } catch (e) {}
+    }
     entries.push({
       key: filename,
       filename,

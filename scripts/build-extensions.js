@@ -84,7 +84,15 @@ async function buildDistribution(target) {
   const allFiles = collectFiles(extDir);
 
   const manifestPath = path.join(extDir, 'manifest.json');
+  const pkgPath = path.join(rootDir, 'package.json');
   const baseManifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  const pkgJson = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+  const pkgExtVersion = typeof pkgJson.version === 'string'
+    ? (pkgJson.version.match(/^\d+(?:\.\d+){0,3}/)?.[0] || '')
+    : '';
+  if (pkgExtVersion && pkgExtVersion !== '0.0.0') {
+    baseManifest.version = pkgExtVersion;
+  }
 
   for (const file of allFiles) {
     const outFilePath = path.join(outDir, file.relPath);
@@ -93,9 +101,9 @@ async function buildDistribution(target) {
       fs.mkdirSync(parentDir, { recursive: true });
     }
 
-    if (file.relPath === 'manifest.json' && isFirefox) {
-      const firefoxManifest = createFirefoxManifest(baseManifest);
-      const manifestStr = JSON.stringify(firefoxManifest, null, 2);
+    if (file.relPath === 'manifest.json') {
+      const targetManifest = isFirefox ? createFirefoxManifest(baseManifest) : baseManifest;
+      const manifestStr = JSON.stringify(targetManifest, null, 2);
       fs.writeFileSync(outFilePath, manifestStr, 'utf8');
       zip.file(file.relPath, manifestStr);
     } else {
