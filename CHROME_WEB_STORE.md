@@ -81,14 +81,17 @@ All apps, window positions, exclusions, and preferences are stored locally in yo
 
 ---
 
-## 4. Store Assets Checklist
+## 4. Store Assets Checklist (Ready to Upload in `/store-assets/`)
 
-- [x] **Store Icon (128×128 PNG)**: Already in `extension/icons/icon128.png`
-- [ ] **Screenshots (1–5 images, 1280×800 or 640×400 PNG/JPG, no alpha)**:
-  1. Expanded floating rail + a Mobile-mode companion app window side-by-side
-  2. Sidebar & Tab Settings modal showing Exclusions and Backup/Export
-  3. New Tab page with Live Clock, Live Weather, and centered grid snapping
-- [ ] **Small Promo Tile (440×280 PNG, optional)**
+All image assets are pre-sized to exact Chrome Web Store pixel requirements (24-bit RGB PNG with no alpha channel for screenshots and promo tiles):
+
+- [x] **Store Icon (`128×128` PNG)**: `store-assets/store-icon-128x128.png`
+- [x] **Screenshots (`1280×800`, 24-bit RGB PNG)**:
+  1. `store-assets/screenshot-1-newtab-widgets-1280x800.png` — Custom New Tab page with Live Clock, Live Weather, centered grid, and right-edge pull-tab
+  2. `store-assets/screenshot-2-settings-backup-1280x800.png` — Sidebar & Tab Settings showing width/color controls, Excluded Domains, and JSON Backup/Export
+  3. `store-assets/screenshot-3-floating-rail-1280x800.png` — Floating sidebar rail with companion web app window alongside a browser tab
+- [x] **Small Promo Tile (`440×280`, 24-bit RGB PNG)**: `store-assets/promo-small-440x280.png`
+- [x] **Marquee Promo Tile (`1400×560`, 24-bit RGB PNG)**: `store-assets/promo-marquee-1400x560.png`
 
 ---
 
