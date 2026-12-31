@@ -1985,9 +1985,12 @@
     }
 
     function buildBackupPayload() {
+      const extVersion = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getManifest)
+        ? chrome.runtime.getManifest().version
+        : '1.24.0';
       return {
         appTowerBackup: true,
-        version: '1.23',
+        version: extVersion,
         exportedAt: new Date().toISOString(),
         apps: currentApps.map((app) => ({
           id: app.id,

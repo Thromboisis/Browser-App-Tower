@@ -32,6 +32,9 @@ export const downloadExtensionZip = async (target: 'chrome' | 'firefox' = 'chrom
             }
             return entry;
           }).filter((entry: any) => Array.isArray(entry.resources) && entry.resources.length > 0);
+          if (manifestObj.web_accessible_resources.length === 0) {
+            delete manifestObj.web_accessible_resources;
+          }
         }
         manifestObj.browser_specific_settings = {
           gecko: {

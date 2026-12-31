@@ -1,0 +1,80 @@
+name: Publish to Chrome Web Store
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Submit for Chrome Web Store review immediately (false = upload draft only)'
+        required: true
+        type: boolean
+        default: false
+
+jobs:
+  publish-cws:
+    name: Build & Upload to Chrome Web Store
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Check Required Chrome Web Store Secrets
+        env:
+          CHROME_EXTENSION_ID: ${{ secrets.CHROME_EXTENSION_ID }}
+          CHROME_CLIENT_ID: ${{ secrets.CHROME_CLIENT_ID }}
+          CHROME_CLIENT_SECRET: ${{ secrets.CHROME_CLIENT_SECRET }}
+          CHROME_REFRESH_TOKEN: ${{ secrets.CHROME_REFRESH_TOKEN }}
+        run: |
+          if [ -z "$CHROME_EXTENSION_ID" ] || [ -z "$CHROME_CLIENT_ID" ] || [ -z "$CHROME_CLIENT_SECRET" ] || [ -z "$CHROME_REFRESH_TOKEN" ]; then
+            echo "::error::Missing one or more Chrome Web Store secrets (CHROME_EXTENSION_ID, CHROME_CLIENT_ID, CHROME_CLIENT_SECRET, CHROME_REFRESH_TOKEN). See CHROME_WEB_STORE.md for setup instructions."
+            exit 1
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Dependencies
+        run: npm install
+
+      - name: Build & Validate Chrome Extension ZIP
+        run: npm run build:extensions
+
+      - name: Upload to Chrome Web Store
+        env:
+          CHROME_EXTENSION_ID: ${{ secrets.CHROME_EXTENSION_ID }}
+          CHROME_CLIENT_ID: ${{ secrets.CHROME_CLIENT_ID }}
+          CHROME_CLIENT_SECRET: ${{ secrets.CHROME_CLIENT_SECRET }}
+          CHROME_REFRESH_TOKEN: ${{ secrets.CHROME_REFRESH_TOKEN }}
+          DO_PUBLISH: ${{ inputs.publish }}
+        run: |
+          TOKEN_RESPONSE=$(curl -sS -X POST "https://oauth2.googleapis.com/token" \
+            -d "client_id=${CHROME_CLIENT_ID}" \
+            -d "client_secret=${CHROME_CLIENT_SECRET}" \
+            -d "refresh_token=${CHROME_REFRESH_TOKEN}" \
+            -d "grant_type=refresh_token")
+
+          ACCESS_TOKEN=$(node -e "const r = JSON.parse(process.argv[1]); if (!r.access_token) { console.error(r); process.exit(1); } console.log(r.access_token);" "$TOKEN_RESPONSE")
+
+          echo "Uploading dist/app-tower-chrome.zip to item ${CHROME_EXTENSION_ID}..."
+          UPLOAD_RESPONSE=$(curl -sS -X PUT \
+            -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+            -H "x-goog-api-version: 2" \
+            -T dist/app-tower-chrome.zip \
+            "https://www.googleapis.com/upload/chromewebstore/v1.1/items/${CHROME_EXTENSION_ID}")
+
+          echo "$UPLOAD_RESPONSE"
+          node -e "const r = JSON.parse(process.argv[1]); if (r.uploadState !== 'SUCCESS') { console.error('Upload failed:', r); process.exit(1); }" "$UPLOAD_RESPONSE"
+
+          if [ "$DO_PUBLISH" = "true" ]; then
+            echo "Publishing item ${CHROME_EXTENSION_ID}..."
+            PUBLISH_RESPONSE=$(curl -sS -X POST \
+              -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+              -H "x-goog-api-version: 2" \
+              -H "Content-Length: 0" \
+              "https://www.googleapis.com/chromewebstore/v1.1/items/${CHROME_EXTENSION_ID}/publish")
+            echo "$PUBLISH_RESPONSE"
+          else
+            echo "Uploaded as draft. Review and submit in the Chrome Web Store Developer Dashboard."
+          fi

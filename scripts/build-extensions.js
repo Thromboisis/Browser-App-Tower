@@ -57,6 +57,9 @@ function createFirefoxManifest(chromeManifestObj) {
       }
       return entry;
     }).filter(entry => Array.isArray(entry.resources) && entry.resources.length > 0);
+    if (firefoxManifest.web_accessible_resources.length === 0) {
+      delete firefoxManifest.web_accessible_resources;
+    }
   }
 
   // 3. Add Gecko browser-specific settings for Firefox
@@ -76,12 +79,16 @@ async function buildDistribution(target) {
   const outDir = path.join(distDir, target);
   const zipPath = path.join(distDir, `app-tower-${target}.zip`);
 
-  if (!fs.existsSync(outDir)) {
-    fs.mkdirSync(outDir, { recursive: true });
+  if (fs.existsSync(outDir)) {
+    fs.rmSync(outDir, { recursive: true, force: true });
   }
+  fs.mkdirSync(outDir, { recursive: true });
 
   const zip = new JSZip();
-  const allFiles = collectFiles(extDir);
+  const allFiles = collectFiles(extDir).filter((file) => {
+    const base = path.basename(file.relPath).toLowerCase();
+    return base !== 'readme.md' && !base.startsWith('.');
+  });
 
   const manifestPath = path.join(extDir, 'manifest.json');
   const pkgPath = path.join(rootDir, 'package.json');
@@ -92,6 +99,25 @@ async function buildDistribution(target) {
     : '';
   if (pkgExtVersion && pkgExtVersion !== '0.0.0') {
     baseManifest.version = pkgExtVersion;
+  }
+
+  // Validate Chrome Web Store manifest constraints before packaging
+  if (!isFirefox) {
+    if (!baseManifest.name || baseManifest.name.length > 45) {
+      throw new Error(`Chrome Web Store manifest name must be 1-45 chars (got ${baseManifest.name?.length || 0})`);
+    }
+    if (!baseManifest.description || baseManifest.description.length > 132) {
+      throw new Error(`Chrome Web Store manifest description must be 1-132 chars (got ${baseManifest.description?.length || 0})`);
+    }
+    if (!/^\d+(?:\.\d+){0,3}$/.test(baseManifest.version)) {
+      throw new Error(`Chrome Web Store manifest version must be 1-4 dot-separated integers (got "${baseManifest.version}")`);
+    }
+    for (const iconSize of ['16', '48', '128']) {
+      const iconRel = baseManifest.icons?.[iconSize];
+      if (!iconRel || !fs.existsSync(path.join(extDir, iconRel))) {
+        throw new Error(`Missing required Chrome Web Store icon (${iconSize}px): ${iconRel}`);
+      }
+    }
   }
 
   for (const file of allFiles) {

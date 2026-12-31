@@ -19,15 +19,7 @@ const meta = {
   },
   'content.js': {
     language: 'javascript',
-    description: 'Universal Floating Rail on the right edge of the screen (leaves host page DOM completely untouched), companion window manager, and settings dialog with live favicon sync and tab-specific collapse state.'
-  },
-  'styles.css': {
-    language: 'css',
-    description: 'Isolated styles for the App Tower Universal Floating Rail, edge pull tab, buttons, smooth transitions, and settings modal.'
-  },
-  'rules.json': {
-    language: 'json',
-    description: 'DeclarativeNetRequest ruleset removing restrictive frame headers and configuring mobile User-Agent overrides.'
+    description: 'Universal Floating Rail on the right edge of the screen (leaves host page DOM completely untouched), companion window manager, site exclusions, backup/restore, and settings dialog.'
   },
   'newtab.html': {
     language: 'html',

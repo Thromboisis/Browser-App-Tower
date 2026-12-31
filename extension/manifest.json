@@ -2,10 +2,9 @@
   "manifest_version": 3,
   "name": "App Tower Sidebar",
   "version": "1.24",
-  "description": "Microsoft Edge style App Tower dock with 1-click borderless Google Keep and Google Messages windows (No iframes, zero 403 errors).",
+  "description": "Floating sidebar rail for companion web apps with mobile/desktop view switching, site exclusions, backup, and custom New Tab.",
   "permissions": [
     "storage",
-    "activeTab",
     "scripting",
     "tabs",
     "declarativeNetRequest",
@@ -47,7 +46,6 @@
   "web_accessible_resources": [
     {
       "resources": [
-        "styles.css",
         "_favicon/*"
       ],
       "matches": [
